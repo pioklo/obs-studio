@@ -1,0 +1,43 @@
+name: Build MFG diagnostic OBS (Windows)
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - mfg-streamline-diagnostic
+    paths:
+      - 'plugins/win-capture/graphics-hook/dxgi-capture.cpp'
+      - '.github/workflows/mfg-diagnostic-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Build OBS
+        uses: ./.github/actions/build-obs
+        with:
+          target: x64
+          config: Release
+
+      - name: Package OBS
+        uses: ./.github/actions/package-obs
+        with:
+          target: x64
+          config: Release
+          package: true
+
+      - name: Upload Windows ZIP
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: obs-studio-mfg-diagnostic-windows-x64
+          path: ${{ github.workspace }}/build_x64/obs-studio-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
