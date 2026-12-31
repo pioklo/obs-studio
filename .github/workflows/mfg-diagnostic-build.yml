@@ -23,6 +23,8 @@ jobs:
 
       - name: Build OBS
         uses: ./.github/actions/build-obs
+        env:
+          OBS_VERSION_OVERRIDE: 33.0.3
         with:
           target: x64
           config: Release
