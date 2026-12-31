@@ -8,6 +8,7 @@ on:
       - 'plugins/win-capture/graphics-hook/dxgi-capture.cpp'
       - '.github/workflows/mfg-diagnostic-build.yml'
       - '.github/scripts/Build-Windows.ps1'
+      - 'cmake/common/versionconfig.cmake'
 
 permissions:
   contents: read
