@@ -3,6 +3,7 @@
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
 #include <inttypes.h>
+#include <windows.h>
 
 #include "graphics-hook.h"
 
@@ -32,6 +33,82 @@ struct dxgi_swap_data {
 };
 
 static struct dxgi_swap_data data = {};
+
+/*
+ * Diagnostic-only Streamline proxy probe.
+ *
+ * NVIDIA Streamline documents this private IID for third-party tools to
+ * retrieve the underlying native interface from an SL proxy:
+ * {ADEC44E2-61F0-45C3-AD9F-1B37379284FF}
+ *
+ * This does not expose a generated-frame API. It only tells us whether the
+ * intercepted DXGI swap chain is an SL proxy and whether its underlying
+ * native swap chain/back buffer can be queried.
+ */
+static const GUID streamline_base_interface_iid = {
+	0xADEC44E2,
+	0x61F0,
+	0x45C3,
+	{0xAD, 0x9F, 0x1B, 0x37, 0x37, 0x92, 0x84, 0xFF},
+};
+
+static volatile LONG64 dxgi_diag_present_count = 0;
+static volatile LONG64 dxgi_diag_present1_count = 0;
+
+static void log_streamline_swapchain_probe(const char *api, IDXGISwapChain *swap,
+					   volatile LONG64 *counter, UINT sync_interval, UINT flags)
+{
+	if (!swap || !counter)
+		return;
+
+	const LONG64 sequence = InterlockedIncrement64(counter);
+	/* Keep the log bounded: first call, then one sample every 120 calls. */
+	if (sequence != 1 && (sequence % 120) != 0)
+		return;
+
+	IDXGISwapChain *native_swap = nullptr;
+	const HRESULT unwrap_hr =
+		swap->QueryInterface(streamline_base_interface_iid, (void **)&native_swap);
+
+	IDXGISwapChain *inspect_swap = SUCCEEDED(unwrap_hr) && native_swap ? native_swap : swap;
+
+	DXGI_SWAP_CHAIN_DESC desc = {};
+	const HRESULT desc_hr = inspect_swap->GetDesc(&desc);
+
+	IUnknown *buffer0 = nullptr;
+	const HRESULT buffer_hr = inspect_swap->GetBuffer(0, IID_IUnknown, (void **)&buffer0);
+
+	IUnknown *device = nullptr;
+	const HRESULT device_hr = inspect_swap->GetDevice(IID_IUnknown, (void **)&device);
+	IUnknown *native_device = nullptr;
+	HRESULT device_unwrap_hr = E_NOINTERFACE;
+	if (SUCCEEDED(device_hr) && device) {
+		device_unwrap_hr =
+			device->QueryInterface(streamline_base_interface_iid, (void **)&native_device);
+	}
+
+	hlog("SL_DIAG api=%s seq=%" PRId64 " tid=%lu swap=%p unwrap_hr=0x%08lX native_swap=%p "
+	     "desc_hr=0x%08lX size=%ux%u format=%u buffers=%u effect=%u hwnd=%p "
+	     "buffer0_hr=0x%08lX buffer0=%p device_hr=0x%08lX device=%p "
+	     "device_unwrap_hr=0x%08lX native_device=%p sync=%u flags=0x%X",
+	     api, (int64_t)sequence, (unsigned long)GetCurrentThreadId(), swap,
+	     (unsigned long)(uint32_t)unwrap_hr, native_swap,
+	     (unsigned long)(uint32_t)desc_hr, desc.BufferDesc.Width, desc.BufferDesc.Height,
+	     (unsigned int)desc.BufferDesc.Format, desc.BufferCount, (unsigned int)desc.SwapEffect,
+	     desc.OutputWindow, (unsigned long)(uint32_t)buffer_hr, buffer0,
+	     (unsigned long)(uint32_t)device_hr, device,
+	     (unsigned long)(uint32_t)device_unwrap_hr, native_device, sync_interval, flags);
+
+	if (native_device)
+		native_device->Release();
+	if (device)
+		device->Release();
+	if (buffer0)
+		buffer0->Release();
+	if (native_swap)
+		native_swap->Release();
+}
+
 static int swap_chain_mismatch_count = 0;
 constexpr int swap_chain_mismtach_limit = 16;
 
@@ -189,6 +266,8 @@ static void update_mismatch_count(bool match)
 
 static HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain *swap, UINT sync_interval, UINT flags)
 {
+	log_streamline_swapchain_probe("Present", swap, &dxgi_diag_present_count, sync_interval, flags);
+
 	if (should_passthrough()) {
 		dxgi_presenting = true;
 		const HRESULT hr = RealPresent(swap, sync_interval, flags);
@@ -251,6 +330,8 @@ static HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain *swap, UINT sync_in
 static HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1 *swap, UINT sync_interval, UINT flags,
 					       const DXGI_PRESENT_PARAMETERS *params)
 {
+	log_streamline_swapchain_probe("Present1", swap, &dxgi_diag_present1_count, sync_interval, flags);
+
 	if (should_passthrough()) {
 		dxgi_presenting = true;
 		const HRESULT hr = RealPresent1(swap, sync_interval, flags, params);
